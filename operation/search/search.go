@@ -48,7 +48,7 @@ var (
 
 	SearchReposTool = tool.NewDefinition(
 		SearchReposToolName,
-		"Search for repositories by keyword, with filters for topic/description matching, owner, visibility, archived status, and sort order.",
+		"Search for repositories by a term in the name; case is ignored and space, '-' and '_' are the same. With filters for topic/description matching, owner, visibility, archived status, and sort order.",
 		annotation.ReadOnly("Search repositories"),
 		tool.String("query", tool.Required()),
 		tool.Boolean("keywordIsTopic"),
@@ -64,7 +64,10 @@ var (
 
 	SearchIssuesTool = tool.NewDefinition(
 		SearchIssuesToolName,
-		"Search issues and PRs across repositories",
+		"Search issues and PRs across repositories by a term in title, body and comments; case is ignored and "+
+			"space, '-' and '_' are the same. found_in names where the whole term stands, with the passage; a version "+
+			"may stand up to 500 characters from the name. found_in \"words apart\" means that only the single words "+
+			"were found.",
 		annotation.ReadOnly("Search issues"),
 		tool.String("query", tool.Required()),
 		tool.String("state", tool.Enum("open", "closed", "all")),
@@ -171,9 +174,20 @@ func ReposFn(ctx context.Context, args map[string]any) (*mcp.CallToolResult, err
 	if err != nil {
 		return to.ErrorResult(fmt.Errorf("get gitea client err: %v", err))
 	}
-	repos, _, err := client.Repositories.SearchRepos(ctx, opt)
-	if err != nil {
-		return to.ErrorResult(fmt.Errorf("search repos error: %v", err))
+	repos := []*gitea_sdk.Repository{}
+	seen := map[int64]bool{}
+	for _, spelling := range nameSpellings(keyword) {
+		opt.Keyword = spelling
+		found, _, err := client.Repositories.SearchRepos(ctx, opt)
+		if err != nil {
+			return to.ErrorResult(fmt.Errorf("search repos error: %v", err))
+		}
+		for _, repo := range found {
+			if repo != nil && !seen[repo.ID] {
+				seen[repo.ID] = true
+				repos = append(repos, repo)
+			}
+		}
 	}
 	return to.TextResult(slim.Repos(repos))
 }
@@ -210,5 +224,7 @@ func IssuesFn(ctx context.Context, args map[string]any) (*mcp.CallToolResult, er
 	if err != nil {
 		return to.ErrorResult(fmt.Errorf("search issues err: %v", err))
 	}
-	return to.TextResult(slimIssues(issues))
+	out := slimIssues(issues)
+	locateTerm(ctx, client, issues, out, query)
+	return to.TextResult(out)
 }
